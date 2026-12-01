@@ -15,6 +15,7 @@ import (
 // tuyaFake stands in for the Tuya cloud and counts every request it receives.
 // It can report a lapsed project, or hang the way an unreachable service does.
 type tuyaFake struct {
+	url      string
 	mu       sync.Mutex
 	requests int
 	lapsed   bool
@@ -26,6 +27,7 @@ func newTuyaFake(t *testing.T) (*tuyaFake, *deviceClient) {
 	fake := &tuyaFake{}
 	server := httptest.NewServer(http.HandlerFunc(fake.serve))
 	t.Cleanup(server.Close)
+	fake.url = server.URL
 	d := newDeviceClient()
 	d.cloud.http = server.Client()
 	d.Use(&File{

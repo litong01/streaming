@@ -31,3 +31,7 @@ config.json
 
 # SMP configuration backups contain stream keys and stored credentials.
 *.cfg
+
+# go test -coverprofile output
+coverage.out
+coverage.html

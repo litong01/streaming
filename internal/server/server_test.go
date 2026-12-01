@@ -248,10 +248,14 @@ func TestAVDiscoverDoesNotReturnKeys(t *testing.T) {
 
 type stubAV struct {
 	ok   map[string]bool
+	down map[string]bool
 	sets int
 }
 
-func (s *stubAV) Set(context.Context, avcontrol.Switch, bool) error {
+func (s *stubAV) Set(_ context.Context, sw avcontrol.Switch, _ bool) error {
+	if s.down[sw.ID] {
+		return errors.New("connection refused")
+	}
 	s.sets++
 	return nil
 }
@@ -330,4 +334,67 @@ func TestLogsAreReadableFromTheConfigurationPage(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("post %d", rec.Code)
 	}
+}
+
+// The page's On and Off buttons with a switch that is offline: the press is
+// accepted, the error is reported, the opposite button waits five minutes from
+// the press, and the same button never waits.
+func TestAVButtonsWithAnOfflineSwitch(t *testing.T) {
+	s := newTestServer(t)
+	now := time.Date(2026, 10, 11, 10, 0, 0, 0, time.UTC)
+	cmd := &stubAV{down: map[string]bool{"a": true}}
+	s.AttachAV(avcontrol.New(filepath.Join(t.TempDir(), "avcontrol.yaml"), avcontrol.Options{
+		Seed:     []byte(avConfigSeed),
+		Commands: cmd,
+		Now:      func() time.Time { return now },
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	}))
+
+	post := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		return rec
+	}
+	idle := func() string {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := get(t, s, "/api/avcontrol/status")
+			if !strings.Contains(rec.Body.String(), `"busy":true`) {
+				return rec.Body.String()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("sequence did not finish")
+		return ""
+	}
+
+	if rec := post("/api/avcontrol/on"); rec.Code != http.StatusOK {
+		t.Fatalf("on: %d %s", rec.Code, rec.Body)
+	}
+	status := idle()
+	if !strings.Contains(status, "Alpha: command failed: connection refused") {
+		t.Fatalf("the offline switch is not reported: %s", status)
+	}
+	if rec := post("/api/avcontrol/on"); rec.Code != http.StatusOK {
+		t.Fatalf("the same button waited: %d %s", rec.Code, rec.Body)
+	}
+	idle()
+	if rec := post("/api/avcontrol/off"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "waits until") {
+		t.Fatalf("the opposite button did not wait: %d %s", rec.Code, rec.Body)
+	}
+
+	now = now.Add(5 * time.Minute)
+	if rec := post("/api/avcontrol/off"); rec.Code != http.StatusOK {
+		t.Fatalf("off after the wait: %d %s", rec.Code, rec.Body)
+	}
+	idle()
+	if rec := post("/api/avcontrol/on"); rec.Code != http.StatusConflict {
+		t.Fatalf("on right after off: %d %s", rec.Code, rec.Body)
+	}
+	if rec := post("/api/avcontrol/off"); rec.Code != http.StatusOK {
+		t.Fatalf("the same button waited: %d %s", rec.Code, rec.Body)
+	}
+	idle()
 }

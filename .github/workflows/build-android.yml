@@ -72,8 +72,57 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6
 
+      # -race catches data races in the sequence and the background loop, and
+      # the profile it writes feeds the coverage report below.
       - name: Test Go controller
-        run: go test ./...
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      # Runs even when a test failed, so the report shows what was covered.
+      # It is a report, not a gate: it never fails the build.
+      - name: Coverage report
+        if: ${{ !cancelled() && hashFiles('coverage.out') != '' }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          go tool cover -html=coverage.out -o coverage.html
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ { print $3 }')
+          {
+            echo "## Go test coverage: ${total}"
+            echo
+            echo "| Package | Coverage | Statements |"
+            echo "| --- | ---: | ---: |"
+            awk 'NR > 1 {
+              pkg = $1
+              sub(/:.*/, "", pkg)
+              sub(/\/[^\/]*$/, "", pkg)
+              stmts[pkg] += $2
+              if ($3 > 0) covered[pkg] += $2
+            }
+            END {
+              for (p in stmts)
+                printf "| %s | %.1f%% | %d / %d |\n", p, 100 * covered[p] / stmts[p], covered[p], stmts[p]
+            }' coverage.out | sort
+            echo
+            echo "<details><summary>Every function</summary>"
+            echo
+            echo '```'
+            go tool cover -func=coverage.out
+            echo '```'
+            echo
+            echo "</details>"
+            echo
+            echo "The full line-by-line report is in the **go-coverage** artifact (\`coverage.html\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() && hashFiles('coverage.html') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage
+          path: |
+            coverage.html
+            coverage.out
+          retention-days: 30
 
       # Every build has to carry the same signature or Android will not
       # install it over the copy already on the tablet, and an uninstall
