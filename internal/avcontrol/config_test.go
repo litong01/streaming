@@ -98,3 +98,30 @@ developer.tuya.com:
   access_id: test-id
   access_secret: test-secret
 `
+
+// Files saved by earlier builds carry prefer_local and cloud_fallback. They are
+// ignored now, and the file must still load.
+func TestOlderFileWithTheRetiredControlFlagsStillLoads(t *testing.T) {
+	if !strings.Contains(fixtureYAML, "prefer_local") || !strings.Contains(fixtureYAML, "cloud_fallback") {
+		t.Fatal("fixture no longer carries the retired flags")
+	}
+	if _, err := Parse([]byte(fixtureYAML)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Turning switches on and off never contacts the Tuya project, so a file with
+// no credentials, such as after the project lapsed, must still run.
+func TestTuyaCredentialsAreOptionalForRunningTheSwitches(t *testing.T) {
+	cut := strings.Index(fixtureYAML, "developer.tuya.com:")
+	if cut < 0 {
+		t.Fatal("fixture has no developer section")
+	}
+	file, err := Parse([]byte(fixtureYAML[:cut]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Developer.AccessID != "" || file.Developer.AccessSecret != "" {
+		t.Fatalf("developer %+v", file.Developer)
+	}
+}

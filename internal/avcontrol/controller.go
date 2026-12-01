@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// switchTimeout bounds one switch's command. A device that accepts a
+// connection and never answers must not hold the rest of the sequence.
+var switchTimeout = 45 * time.Second
+
 const (
 	phaseOff      = "off"
 	phaseOn       = "on"
@@ -595,7 +599,10 @@ func (c *Controller) sequence(ctx context.Context, powerOn bool) error {
 		c.mu.Lock()
 		c.step = sw.Label
 		c.mu.Unlock()
-		if err := c.commands.Set(ctx, sw, powerOn); err != nil {
+		setCtx, cancelSet := context.WithTimeout(ctx, switchTimeout)
+		err := c.commands.Set(setCtx, sw, powerOn)
+		cancelSet()
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

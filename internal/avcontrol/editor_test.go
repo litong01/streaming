@@ -458,3 +458,61 @@ func TestEarlierSaveWithoutBackupGetsOne(t *testing.T) {
 		t.Fatalf("no backup made: %v", err)
 	}
 }
+
+// The project code, access id and access secret are what the device scan uses
+// to fill in each switch's address and local key. They are only for the
+// configuration page, and they must stay saved so nobody retypes them: through
+// an unrelated edit, a power cycle with switches offline, and a restart.
+func TestTuyaProjectSurvivesAnEditAPowerCycleAndARestart(t *testing.T) {
+	c, path := savedController(t)
+
+	// Turning switches on, with every switch offline, never touches them.
+	cmd := &fakeCmd{down: map[string]bool{"a": true, "b": true}}
+	c.commands = cmd
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+
+	// An unrelated edit made the way the page sends it: the secret box is left
+	// blank, and the project code and access id come back as they were shown.
+	view, err := c.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := ConfigEdit{ProjectCode: view.ProjectCode, AccessID: view.AccessID}
+	for _, item := range view.Items {
+		edit.Items = append(edit.Items, ItemEdit{
+			ID: item.ID, Label: item.Label + "!", DeviceID: item.DeviceID, IP: item.IP, Protocol: item.Protocol, DelaySec: item.DelaySec,
+		})
+	}
+	if _, err := c.SaveConfiguration(edit); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart reads everything back from the saved file.
+	again := New(path, Options{})
+	saved, err := again.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ProjectCode != "p" || saved.AccessID != "test-id" || !saved.HasAccessSecret {
+		t.Fatalf("tuya project after restart %#v", saved)
+	}
+	// The scan can run again without the secret being typed.
+	secret, err := accessSecretFor(again.file.Developer, ConfigEdit{AccessID: saved.AccessID})
+	if err != nil || secret != "saved-secret" {
+		t.Fatalf("secret for a scan %q err %v", secret, err)
+	}
+	for _, name := range []string{path, backupPath(path)} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"project_code: p", "access_id: test-id", "access_secret: saved-secret"} {
+			if !strings.Contains(string(data), want) {
+				t.Fatalf("%s lost %q:\n%s", name, want, data)
+			}
+		}
+	}
+}

@@ -34,10 +34,11 @@ type ServerSection struct {
 	LogLevel string `yaml:"log_level"`
 }
 
+// Control holds how power commands are sent. Older files also carry
+// prefer_local and cloud_fallback. They are ignored now: turning switches on
+// and off, and reading their state, only ever uses the LAN.
 type Control struct {
-	PreferLocal   bool   `yaml:"prefer_local"`
-	CloudFallback bool   `yaml:"cloud_fallback"`
-	CommandMode   string `yaml:"command_mode"`
+	CommandMode string `yaml:"command_mode"`
 }
 
 type Switch struct {
@@ -227,25 +228,17 @@ func (f *File) validate() error {
 	if f.Guards.Recheck <= 0 {
 		f.Guards.Recheck = 5
 	}
-	if f.needsCloud() {
-		f.Developer.AccessID = strings.TrimSpace(f.Developer.AccessID)
-		f.Developer.AccessSecret = strings.TrimSpace(f.Developer.AccessSecret)
-		f.Developer.Endpoint = strings.TrimRight(strings.TrimSpace(f.Developer.Endpoint), "/")
-		if f.Developer.AccessID == "" || f.Developer.AccessSecret == "" {
-			return fmt.Errorf("av control config: Tuya access id and secret are required")
-		}
-		if f.Developer.Endpoint == "" {
-			f.Developer.Endpoint = defaultCloudEndpoint
-		}
+	// The Tuya project is only for the configuration page, which lists devices
+	// and fetches their local keys. Turning switches on and off never contacts
+	// it, so these values are optional and a lapsed project cannot stop a
+	// service.
+	f.Developer.AccessID = strings.TrimSpace(f.Developer.AccessID)
+	f.Developer.AccessSecret = strings.TrimSpace(f.Developer.AccessSecret)
+	f.Developer.Endpoint = strings.TrimRight(strings.TrimSpace(f.Developer.Endpoint), "/")
+	if f.Developer.Endpoint == "" && (f.Developer.AccessID != "" || f.Developer.AccessSecret != "") {
+		f.Developer.Endpoint = defaultCloudEndpoint
 	}
 	return nil
-}
-
-func (f *File) needsCloud() bool {
-	if !f.Control.PreferLocal {
-		return true
-	}
-	return f.Control.CloudFallback
 }
 
 func (f *File) Location() *time.Location {

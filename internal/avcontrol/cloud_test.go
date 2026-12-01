@@ -13,9 +13,14 @@ import (
 	"time"
 )
 
-func TestCloudSignsCommandsAndCachesTheToken(t *testing.T) {
-	var tokenCalls, commandCalls int
+// The cloud client only reads. It signs each request, caches the token, and has
+// no way to send a power command.
+func TestCloudSignsRequestsAndCachesTheToken(t *testing.T) {
+	var tokenCalls, statusCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("cloud client sent %s %s", r.Method, r.URL.Path)
+		}
 		if r.Header.Get("sign") == "" || r.Header.Get("client_id") != "test-id" || r.Header.Get("t") != "1000" {
 			t.Errorf("headers id %q t %q sign %q", r.Header.Get("client_id"), r.Header.Get("t"), r.Header.Get("sign"))
 		}
@@ -26,16 +31,12 @@ func TestCloudSignsCommandsAndCachesTheToken(t *testing.T) {
 				t.Error("token request carried an access token")
 			}
 			_, _ = io.WriteString(w, `{"success":true,"result":{"access_token":"tok","expire_time":7200}}`)
-		case strings.HasSuffix(r.URL.Path, "/commands"):
-			commandCalls++
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			statusCalls++
 			if r.Header.Get("access_token") != "tok" {
 				t.Errorf("access token %q", r.Header.Get("access_token"))
 			}
-			body, _ := io.ReadAll(r.Body)
-			if string(body) != `{"commands":[{"code":"switch_1","value":true}]}` {
-				t.Errorf("body %s", body)
-			}
-			_, _ = io.WriteString(w, `{"success":true,"result":true}`)
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"code":"switch_1","value":true}]}`)
 		default:
 			t.Errorf("unexpected %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -48,14 +49,14 @@ func TestCloudSignsCommandsAndCachesTheToken(t *testing.T) {
 	client.now = func() time.Time { return time.UnixMilli(1000) }
 	client.configure(Developer{AccessID: "test-id", AccessSecret: "test-secret", Endpoint: server.URL})
 	client.remember("dev-a", "switch_1")
-	if err := client.Set(context.Background(), "dev-a", true); err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		on, err := client.readSwitch(context.Background(), "dev-a")
+		if err != nil || !on {
+			t.Fatalf("read on=%v err=%v", on, err)
+		}
 	}
-	if err := client.Set(context.Background(), "dev-a", true); err != nil {
-		t.Fatal(err)
-	}
-	if tokenCalls != 1 || commandCalls != 2 {
-		t.Fatalf("token calls %d command calls %d", tokenCalls, commandCalls)
+	if tokenCalls != 1 || statusCalls != 2 {
+		t.Fatalf("token calls %d status calls %d", tokenCalls, statusCalls)
 	}
 }
 
@@ -111,7 +112,6 @@ func TestPlaceholderLocalKeyIsSkipped(t *testing.T) {
 		t.Fatal("real key was skipped")
 	}
 	client := newDeviceClient()
-	client.Use(&File{Control: Control{PreferLocal: true, CloudFallback: false}})
 	err := client.Set(context.Background(), Switch{
 		ID: "a", DeviceID: "dev-a", IP: "192.0.2.61", LocalKey: "REPLACE_LOCAL_KEY",
 	}, true)

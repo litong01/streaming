@@ -63,17 +63,21 @@ func localSet(ctx context.Context, sw Switch, dp string, on bool) error {
 	})
 }
 
-func localRead(ctx context.Context, sw Switch, dp string) (bool, error) {
+// localRead asks the switch for its state over the LAN. hint is the data point
+// this switch was last seen using, tried first. The data point that answered is
+// returned so a later command can use it without asking the cloud.
+func localRead(ctx context.Context, sw Switch, hint string) (bool, string, error) {
 	if !localReady(sw) {
-		return false, fmt.Errorf("no usable local key")
+		return false, "", fmt.Errorf("no usable local key")
 	}
-	if dp == "" {
-		dp = "1"
+	if hint == "" {
+		hint = "1"
 	}
 	var found bool
 	var on bool
+	var used string
 	err := localSession(ctx, sw, func(s *lanSession) error {
-		reply, err := s.querySwitch(sw.DeviceID, dp)
+		reply, err := s.querySwitch(sw.DeviceID, hint)
 		if err != nil {
 			return err
 		}
@@ -81,25 +85,27 @@ func localRead(ctx context.Context, sw Switch, dp string) (bool, error) {
 		if err != nil {
 			return err
 		}
-		if value, ok := parsed[dp]; ok {
+		if value, ok := parsed[hint]; ok {
 			on, found = asBool(value)
+			used = hint
 			return nil
 		}
 		for _, key := range []string{"1", "20"} {
 			if value, ok := parsed[key]; ok {
 				on, found = asBool(value)
+				used = key
 				return nil
 			}
 		}
 		return fmt.Errorf("switch state missing")
 	})
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if !found {
-		return false, fmt.Errorf("switch state missing")
+		return false, "", fmt.Errorf("switch state missing")
 	}
-	return on, nil
+	return on, used, nil
 }
 
 func parseDPS(raw []byte) (map[string]any, error) {

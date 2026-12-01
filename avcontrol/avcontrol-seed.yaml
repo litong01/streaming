@@ -12,9 +12,10 @@ server:
   timezone: "America/New_York"
   log_level: "info"
 
+# Turning switches on and off, and reading their state, only ever uses
+# the LAN with each switch's local key. The Tuya cloud is used only by
+# the configuration page, to list devices and fetch those keys.
 control:
-  prefer_local: true              # LAN control at runtime if the switch supports it
-  cloud_fallback: true            # Tuya cloud only when local fails
   command_mode: "absolute"        # set ON / set OFF only, never toggle
 
 # ------------------------------------------------------------

@@ -62,28 +62,6 @@ func (c *cloudClient) ready() bool {
 	return c.clientID != "" && c.secret != ""
 }
 
-func (c *cloudClient) Set(ctx context.Context, deviceID string, on bool) error {
-	if !c.ready() {
-		return fmt.Errorf("tuya cloud is not configured")
-	}
-	code, err := c.switchCode(ctx, deviceID)
-	if err != nil {
-		var last error
-		for _, candidate := range []string{"switch_1", "switch_led", "switch"} {
-			last = c.command(ctx, deviceID, candidate, on)
-			if last == nil {
-				c.remember(deviceID, candidate)
-				return nil
-			}
-		}
-		if err != nil && last != nil {
-			return last
-		}
-		return err
-	}
-	return c.command(ctx, deviceID, code, on)
-}
-
 func (c *cloudClient) readSwitch(ctx context.Context, deviceID string) (bool, error) {
 	if !c.ready() {
 		return false, fmt.Errorf("tuya cloud is not configured")
@@ -165,16 +143,6 @@ func (c *cloudClient) remember(deviceID, code string) {
 	c.mu.Lock()
 	c.codes[deviceID] = code
 	c.mu.Unlock()
-}
-
-func (c *cloudClient) command(ctx context.Context, deviceID, code string, on bool) error {
-	body := map[string]any{
-		"commands": []map[string]any{
-			{"code": code, "value": on},
-		},
-	}
-	var result any
-	return c.call(ctx, http.MethodPost, "/v1.0/devices/"+url.PathEscape(deviceID)+"/commands", body, true, &result)
 }
 
 type statusItem struct {

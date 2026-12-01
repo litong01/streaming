@@ -234,6 +234,122 @@ func TestOfflineSwitchIsSkippedAndTheRestStillRun(t *testing.T) {
 	}
 }
 
+func TestOfflineSwitchDuringShutdownStillTurnsTheRestOff(t *testing.T) {
+	cmd := &fakeCmd{
+		states: map[string]bool{"a": true, "b": true},
+		down:   map[string]bool{"b": true},
+	}
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: cmd,
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err := c.TurnOff(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+	// Shutdown runs b then a. b is offline, so only a is switched.
+	got := cmd.calls()
+	if len(got) != 1 || got[0].id != "a" || got[0].on {
+		t.Fatalf("off sequence after skip %#v", got)
+	}
+	if !hasError(c.Status().Errors, "Beta: command failed: connection refused") {
+		t.Fatalf("skip warning missing %#v", c.Status().Errors)
+	}
+}
+
+func TestEverySwitchOfflineStillFinishesAndWarnsOnEach(t *testing.T) {
+	cmd := &fakeCmd{down: map[string]bool{"a": true, "b": true}}
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: cmd,
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+	status := c.Status()
+	if status.Busy {
+		t.Fatal("sequence did not finish")
+	}
+	if !hasError(status.Errors, "Alpha: command failed") || !hasError(status.Errors, "Beta: command failed") {
+		t.Fatalf("warnings %#v", status.Errors)
+	}
+	if status.Phase != phaseError {
+		t.Fatalf("phase %s", status.Phase)
+	}
+}
+
+// hangCmd is a Commander whose named switches take the connection and never
+// answer, until the command's own context ends.
+type hangCmd struct {
+	*fakeCmd
+	hang    map[string]bool
+	entered chan string
+}
+
+func (h *hangCmd) Set(ctx context.Context, sw Switch, on bool) error {
+	if h.hang[sw.ID] {
+		select {
+		case h.entered <- sw.ID:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return h.fakeCmd.Set(ctx, sw, on)
+}
+
+func TestSwitchThatNeverAnswersIsCutOffAndSkipped(t *testing.T) {
+	old := switchTimeout
+	switchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { switchTimeout = old })
+
+	inner := &fakeCmd{states: map[string]bool{"a": false, "b": false}}
+	cmd := &hangCmd{fakeCmd: inner, hang: map[string]bool{"a": true}, entered: make(chan string, 1)}
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: cmd,
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+	got := inner.calls()
+	if len(got) != 1 || got[0].id != "b" || !got[0].on {
+		t.Fatalf("sequence after a hung switch %#v", got)
+	}
+	if !hasError(c.Status().Errors, "Alpha: command failed") {
+		t.Fatalf("warning missing %#v", c.Status().Errors)
+	}
+}
+
+// A sequence that is cancelled stops where it is. The switch that was being
+// commanded is not blamed, and later switches are not touched.
+func TestCancelledSequenceStopsWithoutBlamingTheSwitch(t *testing.T) {
+	inner := &fakeCmd{states: map[string]bool{"a": false, "b": false}}
+	cmd := &hangCmd{fakeCmd: inner, hang: map[string]bool{"a": true}, entered: make(chan string, 1)}
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: cmd,
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-cmd.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sequence never reached the first switch")
+	}
+	c.stopSequence()
+	waitIdle(t, c)
+	if got := inner.calls(); len(got) != 0 {
+		t.Fatalf("switches commanded after cancel %#v", got)
+	}
+	if hasError(c.Status().Errors, "command failed") {
+		t.Fatalf("cancel was reported as a failure %#v", c.Status().Errors)
+	}
+}
+
 func TestButtonWaitHoldsTheOppositeButton(t *testing.T) {
 	loc := mustZone(t)
 	now := time.Date(2026, 10, 11, 10, 0, 0, 0, loc)
@@ -453,4 +569,40 @@ func mustZone(t *testing.T) *time.Location {
 		t.Fatal(err)
 	}
 	return loc
+}
+
+// panicCmd is a Commander whose status read panics.
+type panicCmd struct{ *fakeCmd }
+
+func (p *panicCmd) States(context.Context, []Switch) map[string]Reading {
+	panic("bad read")
+}
+
+func TestABadReadInTheBackgroundLoopDoesNotCrash(t *testing.T) {
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: &panicCmd{fakeCmd: &fakeCmd{}},
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	// pass recovers the panic and logs it; reaching the next line is the test.
+	c.pass(context.Background(), true)
+	c.pass(context.Background(), false)
+}
+
+func TestRunStopsWhenTheServerStops(t *testing.T) {
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: &fakeCmd{states: map[string]bool{"a": false, "b": false}},
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		c.Run(ctx)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after the context ended")
+	}
 }

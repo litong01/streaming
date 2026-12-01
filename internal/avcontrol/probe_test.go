@@ -60,7 +60,7 @@ func TestProbeWalksTheListAndDoesNotSaveOrSwitchPower(t *testing.T) {
 func TestProbeNamesThePathThatAnswered(t *testing.T) {
 	path := writeFixture(t, fixtureWithKey)
 	cmd := &pathCmd{reach: map[string]Reach{
-		"a": {Local: Attempt{}, Cloud: Attempt{Skip: "cloud fallback is off"}},
+		"a": {Local: Attempt{}, Cloud: Attempt{Skip: "Tuya cloud is not configured"}},
 		"b": {Local: Attempt{Err: errNoReply}, Cloud: Attempt{Skip: "Tuya cloud is not configured"}},
 	}}
 	c := New(path, Options{Commands: cmd})
@@ -77,7 +77,7 @@ func TestProbeNamesThePathThatAnswered(t *testing.T) {
 	if report.Summary != "1 of 2 items are reachable (1 on the local network, 0 through the Tuya cloud)" {
 		t.Fatalf("summary %q", report.Summary)
 	}
-	if report.Items[0].Summary != "Reachable on the local network. Tuya cloud: skipped (cloud fallback is off)" {
+	if report.Items[0].Summary != "Reachable on the local network. Tuya cloud: skipped (Tuya cloud is not configured)" {
 		t.Fatalf("local %#v", report.Items[0])
 	}
 	if report.Items[1].OK || !strings.Contains(report.Items[1].Summary, "Not reachable") ||
@@ -150,7 +150,7 @@ func TestProbeDoesNotRetargetASavedKey(t *testing.T) {
 
 func TestProbeExplainsALocalKeyThatCannotBeUsed(t *testing.T) {
 	client := newDeviceClient()
-	file := &File{Control: Control{PreferLocal: true, CloudFallback: true}}
+	file := &File{}
 	got := client.Probe(context.Background(), file, []Switch{{
 		ID: "a", Label: "Alpha", DeviceID: "dev-a", IP: "192.0.2.10", LocalKey: "testkey",
 	}})
@@ -159,20 +159,6 @@ func TestProbeExplainsALocalKeyThatCannotBeUsed(t *testing.T) {
 	}
 	if got["a"].Cloud.Skip != "Tuya cloud is not configured" || got["a"].Cloud.Answered() {
 		t.Fatalf("cloud %+v", got["a"].Cloud)
-	}
-}
-
-func TestProbeWithoutCloudDoesNotDial(t *testing.T) {
-	client := newDeviceClient()
-	file := &File{Control: Control{PreferLocal: true, CloudFallback: false}}
-	got := client.Probe(context.Background(), file, []Switch{{
-		ID: "a", Label: "Alpha", DeviceID: "dev-a", IP: "not-an-ip", LocalKey: "0123456789abcdef",
-	}})
-	if got["a"].Cloud.Skip != "cloud fallback is off" || got["a"].Cloud.Err != nil {
-		t.Fatalf("cloud %+v", got["a"].Cloud)
-	}
-	if got["a"].Local.Answered() || got["a"].Cloud.Answered() {
-		t.Fatalf("answered %+v", got["a"])
 	}
 }
 

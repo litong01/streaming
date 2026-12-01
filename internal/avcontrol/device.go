@@ -17,64 +17,61 @@ type Reading struct {
 }
 
 // Commander talks to the switches. Tests substitute a fake; the server uses
-// the LAN client and falls back to the Tuya cloud.
+// the LAN client. Power commands and status reads never go through the Tuya
+// cloud, which may have lapsed. Only the configuration page uses the cloud.
 type Commander interface {
 	Set(ctx context.Context, sw Switch, on bool) error
 	States(ctx context.Context, switches []Switch) map[string]Reading
 	Use(*File)
 }
 
+// Each path the configuration page checks, the LAN and the Tuya cloud, gets its
+// own time budget. They must not share one: an unplugged switch can use all of
+// a shared budget on the LAN and leave the cloud no time.
+var (
+	readBudget     = 8 * time.Second
+	localSetBudget = 10 * time.Second
+)
+
 type deviceClient struct {
 	cloud *cloudClient
 	mu    sync.Mutex
-	file  *File
 	dps   map[string]string
+
+	// The LAN calls are fields so tests can stand in for a switch.
+	readLocal func(ctx context.Context, sw Switch, hint string) (bool, string, error)
+	setLocal  func(ctx context.Context, sw Switch, dp string, on bool) error
 }
 
 func newDeviceClient() *deviceClient {
 	return &deviceClient{
-		cloud: newCloudClient(),
-		dps:   map[string]string{},
+		cloud:     newCloudClient(),
+		dps:       map[string]string{},
+		readLocal: localRead,
+		setLocal:  localSet,
 	}
 }
 
 func (d *deviceClient) Use(file *File) {
-	d.mu.Lock()
-	d.file = file
-	d.mu.Unlock()
 	if file != nil {
 		d.cloud.configure(file.Developer)
 	}
 }
 
-func (d *deviceClient) preferLocal() (bool, bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.file == nil {
-		return false, true
-	}
-	return d.file.Control.PreferLocal, d.file.Control.CloudFallback
-}
-
+// Set switches one switch over the LAN. It never contacts the Tuya cloud: that
+// service may have lapsed, and a failed call would only cost time. A switch
+// that cannot be reached returns an error and the sequence skips it.
 func (d *deviceClient) Set(ctx context.Context, sw Switch, on bool) error {
-	preferLocal, cloudFallback := d.preferLocal()
-	if preferLocal && localReady(sw) {
-		err := localSet(ctx, sw, d.dp(ctx, sw), on)
-		if err == nil {
-			log.Printf("av control: %s %s via local", sw.ID, onOff(on))
-			return nil
-		}
-		if !cloudFallback {
-			return err
-		}
-		log.Printf("av control: %s local failed (%v); trying cloud", sw.ID, err)
-	} else if preferLocal && !cloudFallback {
-		return fmt.Errorf("%s has no usable local key", sw.ID)
+	if !localReady(sw) {
+		return fmt.Errorf("%s has no usable local key or address", sw.ID)
 	}
-	if err := d.cloud.Set(ctx, sw.DeviceID, on); err != nil {
+	// The data point comes from earlier LAN reads, and point 1 is the default.
+	localCtx, cancel := context.WithTimeout(ctx, localSetBudget)
+	defer cancel()
+	if err := d.setLocal(localCtx, sw, d.cachedDP(sw.DeviceID), on); err != nil {
 		return err
 	}
-	log.Printf("av control: %s %s via cloud", sw.ID, onOff(on))
+	log.Printf("av control: %s %s via local", sw.ID, onOff(on))
 	return nil
 }
 
@@ -105,8 +102,7 @@ func (d *deviceClient) States(ctx context.Context, switches []Switch) map[string
 }
 
 func (d *deviceClient) readOne(ctx context.Context, sw Switch) (bool, error) {
-	on, _, err := d.reach(ctx, sw)
-	return on, err
+	return d.reach(ctx, sw)
 }
 
 // Attempt is one path to a switch, the LAN or the Tuya cloud, as the connection
@@ -176,17 +172,19 @@ func (d *deviceClient) Probe(ctx context.Context, file *File, switches []Switch)
 	return out
 }
 
-// checkPaths tries the LAN and the Tuya cloud separately, so the report can say
-// which one answered. It does not stop after the LAN answers, and it skips the
-// cloud only when the saved settings would never use it (prefer_local on and
-// cloud_fallback off). It only reads; it never sends a power command.
+// checkPaths tries the LAN first and then the Tuya cloud, so the report can say
+// which one answered. It does not stop after the LAN answers. prefer_local and
+// cloud_fallback decide how a power command is sent, not what this check
+// reports, so it ignores both. It skips a path only when that path cannot be
+// tried at all (no usable local key or address, or no cloud credentials). It
+// only reads; it never sends a power command. This is the one place the cloud
+// is read, and it runs from the configuration page, not from the on/off path.
 func (d *deviceClient) checkPaths(ctx context.Context, sw Switch) Reach {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	preferLocal, cloudFallback := d.preferLocal()
 	var out Reach
 	if localReady(sw) {
-		on, err := localRead(ctx, sw, d.cachedDP(sw.ID))
+		localCtx, cancel := context.WithTimeout(ctx, readBudget)
+		on, _, err := d.readLocal(localCtx, sw, d.cachedDP(sw.DeviceID))
+		cancel()
 		out.Local = Attempt{Err: err}
 		if err == nil {
 			out.On = on
@@ -194,87 +192,51 @@ func (d *deviceClient) checkPaths(ctx context.Context, sw Switch) Reach {
 	} else {
 		out.Local = Attempt{Skip: "no usable local key or address"}
 	}
-	switch {
-	case preferLocal && !cloudFallback:
-		out.Cloud = Attempt{Skip: "cloud fallback is off"}
-	case !d.cloud.ready():
+	if !d.cloud.ready() {
 		out.Cloud = Attempt{Skip: "Tuya cloud is not configured"}
-	default:
-		on, err := d.cloud.readSwitch(ctx, sw.DeviceID)
-		out.Cloud = Attempt{Err: err}
-		if err == nil && !out.Local.Answered() {
-			out.On = on
-		}
+		return out
+	}
+	cloudCtx, cancel := context.WithTimeout(ctx, readBudget)
+	on, err := d.cloud.readSwitch(cloudCtx, sw.DeviceID)
+	cancel()
+	out.Cloud = Attempt{Err: err}
+	if err == nil && !out.Local.Answered() {
+		out.On = on
 	}
 	return out
 }
 
-func (d *deviceClient) reach(ctx context.Context, sw Switch) (bool, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+// reach reads one switch's state over the LAN, and only the LAN.
+func (d *deviceClient) reach(ctx context.Context, sw Switch) (bool, error) {
+	if !localReady(sw) {
+		return false, fmt.Errorf("no usable local key or address")
+	}
+	localCtx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
-	preferLocal, cloudFallback := d.preferLocal()
-	dp := d.cachedDP(sw.ID)
-	var localErr error
-	if preferLocal && localReady(sw) {
-		on, err := localRead(ctx, sw, dp)
-		if err == nil {
-			return on, "local", nil
-		}
-		localErr = err
-		if !cloudFallback {
-			return false, "", err
-		}
-	} else if preferLocal && !cloudFallback {
-		return false, "", fmt.Errorf("no usable local key")
-	} else if preferLocal {
-		localErr = fmt.Errorf("no usable local key")
-	}
-	on, err := d.cloud.readSwitch(ctx, sw.DeviceID)
-	if err != nil && localErr != nil {
-		return false, "", fmt.Errorf("local: %s; cloud: %s", shortErr(localErr), cloudReason(err))
-	}
+	on, dp, err := d.readLocal(localCtx, sw, d.cachedDP(sw.DeviceID))
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
-	return on, "cloud", nil
+	d.rememberDP(sw.DeviceID, dp)
+	return on, nil
 }
 
-func (d *deviceClient) dp(ctx context.Context, sw Switch) string {
-	if dp := d.cachedDP(sw.ID); dp != "" {
-		return dp
-	}
-	code := ""
-	if d.cloud.ready() {
-		if discovered, err := d.cloud.switchCode(ctx, sw.DeviceID); err == nil {
-			code = discovered
-		}
-	}
-	dp := dpForCode(code)
-	d.mu.Lock()
-	d.dps[sw.ID] = dp
-	d.mu.Unlock()
-	return dp
-}
-
-func (d *deviceClient) cachedDP(id string) string {
+// cachedDP is the data point a switch's LAN reads last answered on, or "" when
+// none has been seen yet. It is keyed by the Tuya device id, so replacing the
+// hardware behind a switch name starts fresh.
+func (d *deviceClient) cachedDP(deviceID string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.dps[id]
+	return d.dps[deviceID]
 }
 
-func dpForCode(code string) string {
-	switch code {
-	case "switch_led", "led_switch":
-		return "20"
-	case "switch_2":
-		return "2"
-	case "switch_3":
-		return "3"
-	case "switch_4":
-		return "4"
-	default:
-		return "1"
+func (d *deviceClient) rememberDP(deviceID, dp string) {
+	if deviceID == "" || dp == "" {
+		return
 	}
+	d.mu.Lock()
+	d.dps[deviceID] = dp
+	d.mu.Unlock()
 }
 
 func cloudReason(err error) string {
