@@ -354,7 +354,19 @@ func TestMissingFileUsesTheSeed(t *testing.T) {
 		t.Fatalf("seed %t zone %s", c.fromSeed, c.file.Location())
 	}
 
+	// Removing only the file brings it back from its backup. Starting over
+	// from the seed takes removing the backup too.
 	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.reload()
+	if c.fromSeed || c.file.Location().String() != "America/Chicago" {
+		t.Fatalf("backup not used: seed %t zone %s", c.fromSeed, c.file.Location())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(backupPath(path)); err != nil {
 		t.Fatal(err)
 	}
 	c.reload()

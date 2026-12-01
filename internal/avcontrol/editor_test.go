@@ -349,3 +349,112 @@ func TestSaveConfigurationLeavesTheSeedBehind(t *testing.T) {
 		t.Fatalf("secret %q", again.file.Developer.AccessSecret)
 	}
 }
+
+func savedController(t *testing.T) (*Controller, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "avcontrol.yaml")
+	c := New(path, Options{Seed: []byte(fixtureYAML)})
+	view, err := c.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := ConfigEdit{ProjectCode: "p", AccessID: "test-id", AccessSecret: "saved-secret"}
+	for _, item := range view.Items {
+		edit.Items = append(edit.Items, ItemEdit{
+			ID: item.ID, Label: item.Label, DeviceID: item.DeviceID, LocalKey: "key-" + item.ID, DelaySec: 1,
+		})
+	}
+	edit.Items[0].Label = "Saved by hand"
+	if _, err := c.SaveConfiguration(edit); err != nil {
+		t.Fatal(err)
+	}
+	return c, path
+}
+
+func TestRemovingAnItemIsSaved(t *testing.T) {
+	c, path := savedController(t)
+	view, err := c.Configuration()
+	if err != nil || len(view.Items) != 2 {
+		t.Fatalf("view %#v err %v", view, err)
+	}
+	// What the page posts after Remove: the other item, keys left blank.
+	view, err = c.SaveConfiguration(ConfigEdit{
+		ProjectCode: "p",
+		AccessID:    "test-id",
+		Items: []ItemEdit{{
+			ID: view.Items[1].ID, Label: view.Items[1].Label, DeviceID: view.Items[1].DeviceID, DelaySec: 1,
+		}},
+	})
+	if err != nil || len(view.Items) != 1 {
+		t.Fatalf("view %#v err %v", view, err)
+	}
+	again, err := New(path, Options{}).Configuration()
+	if err != nil || len(again.Items) != 1 || again.Items[0].ID != view.Items[0].ID {
+		t.Fatalf("after restart %#v err %v", again, err)
+	}
+}
+
+func TestAnUpdateKeepsTheSavedConfiguration(t *testing.T) {
+	_, path := savedController(t)
+	// A newer build ships a different seed. The saved file still wins.
+	newSeed := strings.Replace(fixtureYAML, "dev-a", "dev-from-new-seed", 1)
+	c := New(path, Options{Seed: []byte(newSeed)})
+	view, err := c.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.fromSeed || view.Items[0].Label != "Saved by hand" || view.Items[0].DeviceID == "dev-from-new-seed" {
+		t.Fatalf("saved configuration lost: %#v seed %t", view.Items, c.fromSeed)
+	}
+}
+
+func TestMissingSavedFileComesBackFromTheBackup(t *testing.T) {
+	_, path := savedController(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c := New(path, Options{Seed: []byte(fixtureYAML)})
+	view, err := c.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.fromSeed || view.Items[0].Label != "Saved by hand" {
+		t.Fatalf("backup ignored: %#v seed %t", view.Items, c.fromSeed)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("saved file not restored: %v", err)
+	}
+}
+
+func TestUnreadableSavedFileFallsBackToTheBackup(t *testing.T) {
+	_, path := savedController(t)
+	if err := os.WriteFile(path, []byte("not: [valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := New(path, Options{Seed: []byte(fixtureYAML)})
+	view, err := c.Configuration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Items[0].Label != "Saved by hand" {
+		t.Fatalf("backup ignored: %#v", view.Items)
+	}
+	data, _ := os.ReadFile(path)
+	if string(data) != "not: [valid" {
+		t.Fatal("unreadable file was overwritten")
+	}
+}
+
+func TestEarlierSaveWithoutBackupGetsOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "avcontrol.yaml")
+	if err := os.WriteFile(path, []byte(fixtureYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := New(path, Options{})
+	if _, err := c.Configuration(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backupPath(path)); err != nil {
+		t.Fatalf("no backup made: %v", err)
+	}
+}

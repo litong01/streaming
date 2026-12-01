@@ -118,6 +118,9 @@ func (c *Controller) SaveConfiguration(edit ConfigEdit) (ConfigView, error) {
 	if err := writeYAML(path, nextBytes); err != nil {
 		return ConfigView{}, fmt.Errorf("%w: %v", ErrSaveFailed, err)
 	}
+	// Keep a second copy of every save, so a deleted or unreadable file
+	// never costs the saved configuration.
+	c.backUp(nextBytes)
 	info, statErr := os.Stat(path)
 
 	c.mu.Lock()

@@ -1,6 +1,7 @@
 package avcontrol
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -715,6 +716,11 @@ func (c *Controller) reload() {
 			}
 			return
 		}
+		// A saved configuration that has gone missing is restored from
+		// its backup. The seed is only for a tablet that never saved one.
+		if c.restoreBackupLocked() {
+			return
+		}
 		c.loadSeedLocked()
 		return
 	}
@@ -736,10 +742,83 @@ func (c *Controller) reload() {
 	if err != nil {
 		c.problem = err.Error()
 		log.Printf("av control: %s", c.problem)
+		// A saved file this build cannot read must not leave the tablet
+		// with no configuration. Run from the last good copy and leave the
+		// unreadable file in place for someone to look at.
+		if c.file == nil {
+			c.useBackupLocked()
+		}
 		return
 	}
 	c.source = data
+	c.fromSeed = false
 	c.applyLocked(file)
+	// A file that parsed is the last good copy, including one saved by an
+	// earlier build that did not keep a backup.
+	if old, err := os.ReadFile(backupPath(c.path)); err != nil || !bytes.Equal(old, data) {
+		c.backUp(data)
+	}
+}
+
+// backupPath is the last good copy of the saved file, written before every
+// save replaces it.
+func backupPath(path string) string {
+	return path + ".bak"
+}
+
+func (c *Controller) readBackupLocked() (*File, []byte, bool) {
+	data, err := os.ReadFile(backupPath(c.path))
+	if err != nil {
+		return nil, nil, false
+	}
+	file, err := Parse(data)
+	if err != nil {
+		log.Printf("av control: backup %s is not usable: %s", backupPath(c.path), shortErr(err))
+		return nil, nil, false
+	}
+	return file, data, true
+}
+
+// restoreBackupLocked puts the backup back as the saved file.
+func (c *Controller) restoreBackupLocked() bool {
+	file, data, ok := c.readBackupLocked()
+	if !ok {
+		return false
+	}
+	c.mod = time.Time{}
+	if err := writeYAML(c.path, data); err != nil {
+		log.Printf("av control: could not restore %s from backup: %s", c.path, shortErr(err))
+	} else if info, err := os.Stat(c.path); err == nil {
+		c.mod = info.ModTime()
+	}
+	log.Printf("av control: %s was missing, restored from %s", c.path, backupPath(c.path))
+	c.fromSeed = false
+	c.source = data
+	c.applyLocked(file)
+	return true
+}
+
+// useBackupLocked runs from the backup without touching the saved file.
+func (c *Controller) useBackupLocked() bool {
+	file, data, ok := c.readBackupLocked()
+	if !ok {
+		return false
+	}
+	log.Printf("av control: using %s because %s could not be read", backupPath(c.path), c.path)
+	c.fromSeed = false
+	c.source = data
+	c.applyLocked(file)
+	return true
+}
+
+// backUp keeps the file about to be replaced as the last good copy.
+func (c *Controller) backUp(source []byte) {
+	if len(source) == 0 {
+		return
+	}
+	if err := writeYAML(backupPath(c.path), source); err != nil {
+		log.Printf("av control: could not write backup: %s", shortErr(err))
+	}
 }
 
 func (c *Controller) loadSeedLocked() {

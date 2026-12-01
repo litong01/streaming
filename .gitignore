@@ -3,6 +3,7 @@
 /streaming.exe
 avcontrol/avcontrol.yaml
 avcontrol/avcontrol-real.yaml
+avcontrol/*.bak
 *.json
 !go.mod
 !go.sum
