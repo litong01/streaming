@@ -20,6 +20,7 @@ type fakeCmd struct {
 	stuck  map[string]bool
 	silent bool
 	err    error
+	down   map[string]bool
 }
 
 type setCall struct {
@@ -32,6 +33,9 @@ func (f *fakeCmd) Set(_ context.Context, sw Switch, on bool) error {
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return f.err
+	}
+	if f.down[sw.ID] {
+		return errors.New("connection refused")
 	}
 	f.sets = append(f.sets, setCall{sw.ID, on})
 	if f.states == nil {
@@ -186,6 +190,48 @@ func hasError(errors []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestOfflineSwitchIsSkippedAndTheRestStillRun(t *testing.T) {
+	cmd := &fakeCmd{
+		states: map[string]bool{"a": false, "b": false},
+		down:   map[string]bool{"a": true},
+	}
+	c := New(writeFixture(t, fixtureYAML), Options{
+		Commands: cmd,
+		Sleep:    func(context.Context, time.Duration) error { return nil },
+	})
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+	got := cmd.calls()
+	if len(got) != 1 || got[0].id != "b" || !got[0].on {
+		t.Fatalf("sequence after skip %#v", got)
+	}
+	status := c.Status()
+	if !hasError(status.Errors, "Alpha: command failed: connection refused") {
+		t.Fatalf("skip warning missing %#v", status.Errors)
+	}
+	// Alpha still reads as off and Beta is on, so the phase is partial.
+	if status.Phase != phasePartial {
+		t.Fatalf("phase %s", status.Phase)
+	}
+
+	// Once Alpha answers again, its warning clears on the next command.
+	cmd.down = nil
+	cmd.states["a"] = false
+	if err := c.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, c)
+	status = c.Status()
+	if hasError(status.Errors, "command failed") {
+		t.Fatalf("skip warning stayed %#v", status.Errors)
+	}
+	if status.Phase != phaseOn {
+		t.Fatalf("phase after recovery %s", status.Phase)
+	}
 }
 
 func TestButtonWaitHoldsTheOppositeButton(t *testing.T) {

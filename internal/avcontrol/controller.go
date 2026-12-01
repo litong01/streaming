@@ -596,9 +596,16 @@ func (c *Controller) sequence(ctx context.Context, powerOn bool) error {
 		c.step = sw.Label
 		c.mu.Unlock()
 		if err := c.commands.Set(ctx, sw, powerOn); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// An unplugged or offline switch is skipped with a warning, and the
+			// rest of the sequence still runs. The warning stays on the page
+			// until a later command to this switch succeeds.
 			reason := shortErr(err)
 			c.noteCommand(sw, reason)
-			return fmt.Errorf("%s: command failed: %s", switchLabel(sw), reason)
+			log.Printf("av control: %s skipped, command failed: %s", sw.ID, reason)
+			continue
 		}
 		c.noteCommand(sw, "")
 		if err := ctx.Err(); err != nil {
