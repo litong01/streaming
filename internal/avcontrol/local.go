@@ -21,8 +21,11 @@ const (
 	tuyaSuffix = 0x0000AA55
 	cmdControl = 7
 	cmdQuery   = 10
-	tuyaPort   = "6668"
 )
+
+// tuyaPort is the port a Tuya switch listens on for local control. It is a
+// variable only so tests can point the real client at a fake switch.
+var tuyaPort = "6668"
 
 // localReady reports whether this switch has a real LAN key. Placeholder keys
 // in the example file are skipped so the cloud path can run the test devices.
