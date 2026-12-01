@@ -57,39 +57,32 @@ func (c *Controller) Probe(ctx context.Context, edit ConfigEdit) (ProbeReport, e
 		if prober, ok := c.commands.(switchProber); ok {
 			readings = prober.Probe(ctx, next, next.Switches)
 		} else {
+			// A reader without per-path results cannot say which path answered.
 			for id, reading := range c.commands.States(ctx, next.Switches) {
-				via := ""
-				if reading.Err == nil {
-					via = "read"
-				}
-				readings[id] = Reach{On: reading.On, Via: via, Err: reading.Err}
+				readings[id] = Reach{On: reading.On, Unsplit: true, Err: reading.Err}
 			}
 		}
 	}
 
 	report := ProbeReport{Items: make([]ProbeItem, len(rows)), OK: true}
-	reached := 0
+	reached, onLAN, throughCloud := 0, 0, 0
 	for i, row := range rows {
 		item := ProbeItem{Label: row.label, Summary: row.summary}
 		if row.summary == "" {
 			reach, ok := readings[row.id]
-			if !ok || reach.Err != nil {
-				msg := "no reply"
-				if ok && reach.Err != nil {
-					msg = shortErr(reach.Err)
-				}
-				item.Summary = "Not reachable. " + msg
+			if !ok {
+				item.Summary = "Not reachable. no reply"
 			} else {
-				item.OK = true
+				item.OK, item.Summary = describeReach(reach)
+			}
+			if item.OK {
 				reached++
-				switch reach.Via {
-				case "local":
-					item.Summary = "Reachable on the local network"
-				case "cloud":
-					item.Summary = "Reachable through the Tuya cloud"
-				default:
-					item.Summary = "Reachable"
-				}
+			}
+			if ok && !reach.Unsplit && reach.Local.Answered() {
+				onLAN++
+			}
+			if ok && !reach.Unsplit && reach.Cloud.Answered() {
+				throughCloud++
 			}
 		}
 		if !item.OK {
@@ -98,7 +91,33 @@ func (c *Controller) Probe(ctx context.Context, edit ConfigEdit) (ProbeReport, e
 		report.Items[i] = item
 	}
 	report.Summary = probeSummary(reached, len(rows))
+	if onLAN+throughCloud > 0 {
+		report.Summary += fmt.Sprintf(" (%d on the local network, %d through the Tuya cloud)", onLAN, throughCloud)
+	}
 	return report, nil
+}
+
+// describeReach turns one switch's two paths into the item text. An item counts
+// as reachable when either path answered, and the text names each path so a
+// LAN-only check does not look the same as a cloud-only one.
+func describeReach(reach Reach) (bool, string) {
+	if reach.Unsplit {
+		if reach.Err != nil {
+			return false, "Not reachable. " + shortErr(reach.Err)
+		}
+		return true, "Reachable"
+	}
+	local, cloud := reach.Local.Answered(), reach.Cloud.Answered()
+	switch {
+	case local && cloud:
+		return true, "Reachable on the local network and through the Tuya cloud"
+	case local:
+		return true, "Reachable on the local network. Tuya cloud: " + reach.Cloud.describe()
+	case cloud:
+		return true, "Reachable through the Tuya cloud. Local network: " + reach.Local.describe()
+	default:
+		return false, "Not reachable. Local network: " + reach.Local.describe() + ". Tuya cloud: " + reach.Cloud.describe()
+	}
 }
 
 func prepareProbe(current *File, edit ConfigEdit) (*File, []probeRow, error) {

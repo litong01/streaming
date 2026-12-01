@@ -109,15 +109,43 @@ func (d *deviceClient) readOne(ctx context.Context, sw Switch) (bool, error) {
 	return on, err
 }
 
-// Reach is one switch as a connection check saw it. Via is "local" or "cloud"
-// when the read succeeded. Err is set when the switch could not be reached.
-type Reach struct {
-	On  bool
-	Via string
-	Err error
+// Attempt is one path to a switch, the LAN or the Tuya cloud, as the connection
+// check saw it. Skip says why the path was not tried. Err is set when the path
+// was tried and did not answer. Neither set means the path answered.
+type Attempt struct {
+	Skip string
+	Err  error
 }
 
-// Probe reads switches with the given file and reports which path answered.
+// Answered reports whether this path was tried and answered.
+func (a Attempt) Answered() bool {
+	return a.Skip == "" && a.Err == nil
+}
+
+// describe says what happened on this path, in words for the page.
+func (a Attempt) describe() string {
+	switch {
+	case a.Skip != "":
+		return "skipped (" + a.Skip + ")"
+	case a.Err != nil:
+		return "not reachable (" + shortErr(a.Err) + ")"
+	default:
+		return "reachable"
+	}
+}
+
+// Reach is one switch as a connection check saw it, with the LAN and the Tuya
+// cloud reported separately. Unsplit is set when the reader could not say which
+// path answered; Err then holds the failure, if any.
+type Reach struct {
+	On      bool
+	Local   Attempt
+	Cloud   Attempt
+	Unsplit bool
+	Err     error
+}
+
+// Probe reads switches with the given file and reports each path separately.
 // It uses a separate client, so the controller's saved credentials stay put,
 // and it never sends a power command.
 func (d *deviceClient) Probe(ctx context.Context, file *File, switches []Switch) map[string]Reach {
@@ -134,17 +162,50 @@ func (d *deviceClient) Probe(ctx context.Context, file *File, switches []Switch)
 				if recovered := recover(); recovered != nil {
 					log.Printf("av control: %s probe recovered: %v", sw.ID, recovered)
 					mu.Lock()
-					out[sw.ID] = Reach{Err: fmt.Errorf("internal error")}
+					out[sw.ID] = Reach{Unsplit: true, Err: fmt.Errorf("internal error")}
 					mu.Unlock()
 				}
 			}()
-			on, via, err := fresh.reach(ctx, sw)
+			reach := fresh.checkPaths(ctx, sw)
 			mu.Lock()
-			out[sw.ID] = Reach{On: on, Via: via, Err: err}
+			out[sw.ID] = reach
 			mu.Unlock()
 		}(sw)
 	}
 	wg.Wait()
+	return out
+}
+
+// checkPaths tries the LAN and the Tuya cloud separately, so the report can say
+// which one answered. It does not stop after the LAN answers, and it skips the
+// cloud only when the saved settings would never use it (prefer_local on and
+// cloud_fallback off). It only reads; it never sends a power command.
+func (d *deviceClient) checkPaths(ctx context.Context, sw Switch) Reach {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	preferLocal, cloudFallback := d.preferLocal()
+	var out Reach
+	if localReady(sw) {
+		on, err := localRead(ctx, sw, d.cachedDP(sw.ID))
+		out.Local = Attempt{Err: err}
+		if err == nil {
+			out.On = on
+		}
+	} else {
+		out.Local = Attempt{Skip: "no usable local key or address"}
+	}
+	switch {
+	case preferLocal && !cloudFallback:
+		out.Cloud = Attempt{Skip: "cloud fallback is off"}
+	case !d.cloud.ready():
+		out.Cloud = Attempt{Skip: "Tuya cloud is not configured"}
+	default:
+		on, err := d.cloud.readSwitch(ctx, sw.DeviceID)
+		out.Cloud = Attempt{Err: err}
+		if err == nil && !out.Local.Answered() {
+			out.On = on
+		}
+	}
 	return out
 }
 

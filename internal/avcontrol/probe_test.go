@@ -60,8 +60,8 @@ func TestProbeWalksTheListAndDoesNotSaveOrSwitchPower(t *testing.T) {
 func TestProbeNamesThePathThatAnswered(t *testing.T) {
 	path := writeFixture(t, fixtureWithKey)
 	cmd := &pathCmd{reach: map[string]Reach{
-		"a": {Via: "local"},
-		"b": {Err: errNoReply},
+		"a": {Local: Attempt{}, Cloud: Attempt{Skip: "cloud fallback is off"}},
+		"b": {Local: Attempt{Err: errNoReply}, Cloud: Attempt{Skip: "Tuya cloud is not configured"}},
 	}}
 	c := New(path, Options{Commands: cmd})
 	report, err := c.Probe(context.Background(), ConfigEdit{
@@ -74,14 +74,15 @@ func TestProbeNamesThePathThatAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Summary != "1 of 2 items are reachable" {
+	if report.Summary != "1 of 2 items are reachable (1 on the local network, 0 through the Tuya cloud)" {
 		t.Fatalf("summary %q", report.Summary)
 	}
-	if report.Items[0].Summary != "Reachable on the local network" {
+	if report.Items[0].Summary != "Reachable on the local network. Tuya cloud: skipped (cloud fallback is off)" {
 		t.Fatalf("local %#v", report.Items[0])
 	}
-	if report.Items[1].OK || !strings.Contains(report.Items[1].Summary, "Not reachable") {
-		t.Fatalf("cloud %#v", report.Items[1])
+	if report.Items[1].OK || !strings.Contains(report.Items[1].Summary, "Not reachable") ||
+		!strings.Contains(report.Items[1].Summary, "Local network: not reachable (no reply)") {
+		t.Fatalf("neither %#v", report.Items[1])
 	}
 	if cmd.file == nil || cmd.file.Developer.AccessSecret != "secret-value" {
 		t.Fatalf("secret %+v", cmd.file)
@@ -153,8 +154,11 @@ func TestProbeExplainsALocalKeyThatCannotBeUsed(t *testing.T) {
 	got := client.Probe(context.Background(), file, []Switch{{
 		ID: "a", Label: "Alpha", DeviceID: "dev-a", IP: "192.0.2.10", LocalKey: "testkey",
 	}})
-	if got["a"].Err == nil || got["a"].Err.Error() != "local: no usable local key; cloud: not configured" {
-		t.Fatalf("%v", got["a"].Err)
+	if got["a"].Local.Skip != "no usable local key or address" || got["a"].Local.Answered() {
+		t.Fatalf("local %+v", got["a"].Local)
+	}
+	if got["a"].Cloud.Skip != "Tuya cloud is not configured" || got["a"].Cloud.Answered() {
+		t.Fatalf("cloud %+v", got["a"].Cloud)
 	}
 }
 
@@ -164,8 +168,33 @@ func TestProbeWithoutCloudDoesNotDial(t *testing.T) {
 	got := client.Probe(context.Background(), file, []Switch{{
 		ID: "a", Label: "Alpha", DeviceID: "dev-a", IP: "not-an-ip", LocalKey: "0123456789abcdef",
 	}})
-	if got["a"].Via != "" || got["a"].Err == nil || !strings.Contains(got["a"].Err.Error(), "local key") {
-		t.Fatalf("%+v", got["a"])
+	if got["a"].Cloud.Skip != "cloud fallback is off" || got["a"].Cloud.Err != nil {
+		t.Fatalf("cloud %+v", got["a"].Cloud)
+	}
+	if got["a"].Local.Answered() || got["a"].Cloud.Answered() {
+		t.Fatalf("answered %+v", got["a"])
+	}
+}
+
+func TestProbeReportsTheCloudSeparatelyWhenTheLANDoesNotAnswer(t *testing.T) {
+	cmd := &pathCmd{reach: map[string]Reach{
+		"a": {Local: Attempt{Err: errNoReply}, Cloud: Attempt{}},
+	}}
+	c := New(writeFixture(t, fixtureWithKey), Options{Commands: cmd})
+	report, err := c.Probe(context.Background(), ConfigEdit{
+		AccessID: "access-1",
+		Items: []ItemEdit{
+			{ID: "a", Label: "Alpha", DeviceID: "dev-a", LocalKey: "typed-key-aaaa"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.OK || report.Summary != "Reachable (0 on the local network, 1 through the Tuya cloud)" {
+		t.Fatalf("report %+v", report)
+	}
+	if report.Items[0].Summary != "Reachable through the Tuya cloud. Local network: not reachable (no reply)" {
+		t.Fatalf("item %#v", report.Items[0])
 	}
 }
 
