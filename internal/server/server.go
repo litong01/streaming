@@ -176,6 +176,8 @@ func (s *Server) mux() *http.ServeMux {
 	mux.HandleFunc("/config/av", s.handleAVConfigPage)
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/config", s.handleConfigAPI)
+	mux.HandleFunc("/api/config/export", s.handleConfigExport)
+	mux.HandleFunc("/api/config/import", s.handleConfigImport)
 	mux.HandleFunc("/api/logs", s.handleLogs)
 	mux.HandleFunc("/api/config/test", s.handleConfigTest)
 	mux.HandleFunc("/api/preview", s.handlePreview)

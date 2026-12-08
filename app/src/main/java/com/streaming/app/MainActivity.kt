@@ -9,22 +9,59 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.streaming.app.databinding.ActivityMainBinding
 import com.streaming.app.service.StreamingForegroundService
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingExportContent: String? = null
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
+
+    private val openDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        callback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+    }
+
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-yaml"),
+    ) { uri ->
+        val content = pendingExportContent
+        pendingExportContent = null
+        if (uri == null || content == null) {
+            notifyExportResult(false, "Export cancelled.")
+            return@registerForActivityResult
+        }
+        Thread({
+            try {
+                contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(content.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("Could not open selected file")
+                notifyExportResult(true, "Configuration exported.")
+            } catch (error: Exception) {
+                Log.e(TAG, "Failed to write exported configuration", error)
+                notifyExportResult(false, error.message ?: "Could not save configuration.")
+            }
+        }, "config-export").start()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +72,25 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webViewClient = WebViewClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = filePathCallback
+                    return try {
+                        openDocumentLauncher.launch(arrayOf("*/*"))
+                        true
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Could not open file chooser", error)
+                        fileChooserCallback = null
+                        false
+                    }
+                }
+            }
+            addJavascriptInterface(BackupBridge(), "AndroidBackup")
         }
 
         StreamingForegroundService.start(this)
@@ -130,6 +186,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadConfigurationPage(port: Int) {
         binding.configWebView.loadUrl("http://127.0.0.1:$port/config")
+    }
+
+    private fun notifyExportResult(ok: Boolean, message: String) {
+        val quoted = JSONObject.quote(message)
+        runOnUiThread {
+            binding.configWebView.evaluateJavascript(
+                "window.__onBackupExportResult && window.__onBackupExportResult($ok, $quoted);",
+                null,
+            )
+        }
+    }
+
+    private inner class BackupBridge {
+        @JavascriptInterface
+        fun exportConfig(filename: String, content: String) {
+            val safeName = filename.ifBlank { "streaming-config.yaml" }
+            runOnUiThread {
+                pendingExportContent = content
+                try {
+                    createDocumentLauncher.launch(safeName)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Could not open save dialog", error)
+                    pendingExportContent = null
+                    notifyExportResult(false, "Could not open file explorer.")
+                }
+            }
+        }
     }
 
     companion object {

@@ -41,6 +41,42 @@
       text-decoration: none;
       font-size: 18px;
     }
+    .backup-actions {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .backup-actions button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 56px;
+      padding: 0 22px;
+      border-radius: 999px;
+      border: 1px solid var(--ring);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text);
+      font: inherit;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .backup-actions button:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .backup-actions button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    #backupStatus {
+      min-height: 22px;
+      margin: 12px 0 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    #backupStatus.error { color: #f28b82; }
+    #backupStatus.ok { color: #81c995; }
+    #importFile { display: none; }
     #logView {
       margin: 0;
       max-height: 420px;
@@ -64,6 +100,16 @@
       <a href="/config/streaming">Streaming</a>
       <a href="/config/av">AV system control</a>
     </nav>
+    <section class="backup">
+      <h2>Backup</h2>
+      <p class="hint">Export all settings, including passwords and device keys, or restore them from a saved file.</p>
+      <div class="backup-actions">
+        <button id="exportBtn" type="button">Export configuration</button>
+        <button id="importBtn" type="button">Import configuration</button>
+      </div>
+      <input id="importFile" type="file" accept=".yaml,.yml,.json,application/x-yaml,text/yaml,application/json">
+      <p id="backupStatus" role="status" aria-live="polite"></p>
+    </section>
     <section class="log">
       <h2>Log</h2>
       <pre id="logView">Loading…</pre>
@@ -71,6 +117,128 @@
   </main>
   <script>
     const logView = document.getElementById("logView");
+    const exportBtn = document.getElementById("exportBtn");
+    const importBtn = document.getElementById("importBtn");
+    const importFile = document.getElementById("importFile");
+    const backupStatus = document.getElementById("backupStatus");
+
+    function setBackupStatus(message, kind) {
+      backupStatus.textContent = message || "";
+      backupStatus.className = kind || "";
+    }
+
+    function setBackupBusy(busy) {
+      exportBtn.disabled = busy;
+      importBtn.disabled = busy;
+    }
+
+    window.__onBackupExportResult = function(ok, message) {
+      setBackupBusy(false);
+      setBackupStatus(message, ok ? "ok" : "error");
+    };
+
+    exportBtn.addEventListener("click", async () => {
+      setBackupBusy(true);
+      setBackupStatus("Preparing export…", "");
+      try {
+        const response = await fetch("/api/config/export", { cache: "no-store" });
+        const text = await response.text();
+        if (!response.ok) {
+          let msg = "Could not export configuration";
+          try {
+            const data = JSON.parse(text);
+            if (data && data.error) msg = data.error;
+          } catch (_) {}
+          throw new Error(msg);
+        }
+
+        const filename = "streaming-config.yaml";
+        if (window.AndroidBackup && typeof window.AndroidBackup.exportConfig === "function") {
+          window.AndroidBackup.exportConfig(filename, text);
+          return;
+        }
+
+        if (typeof window.showSaveFilePicker === "function") {
+          try {
+            const handle = await window.showSaveFilePicker({
+              suggestedName: filename,
+              types: [{
+                description: "Configuration file",
+                accept: {
+                  "application/x-yaml": [".yaml", ".yml"],
+                  "application/json": [".json"]
+                }
+              }]
+            });
+            const writable = await handle.createWritable();
+            await writable.write(text);
+            await writable.close();
+            setBackupStatus("Configuration exported.", "ok");
+          } catch (err) {
+            if (err && err.name === "AbortError") {
+              setBackupStatus("Export cancelled.", "");
+            } else {
+              throw err;
+            }
+          } finally {
+            setBackupBusy(false);
+          }
+          return;
+        }
+
+        const blob = new Blob([text], { type: "application/x-yaml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setBackupStatus("Configuration exported.", "ok");
+        setBackupBusy(false);
+      } catch (error) {
+        setBackupStatus(String(error.message || error), "error");
+        setBackupBusy(false);
+      }
+    });
+
+    importBtn.addEventListener("click", () => {
+      importFile.value = "";
+      importFile.click();
+    });
+
+    importFile.addEventListener("change", async () => {
+      const file = importFile.files && importFile.files[0];
+      if (!file) return;
+
+      setBackupBusy(true);
+      setBackupStatus("Importing configuration…", "");
+      try {
+        const text = await file.text();
+        const response = await fetch("/api/config/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-yaml" },
+          body: text
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.error || "Could not import configuration");
+        }
+        if (data.portChanged && data.httpPort) {
+          setBackupStatus("Configuration imported. Reconnecting on port " + data.httpPort + "…", "ok");
+          const nextURL = new URL(window.location.href);
+          nextURL.port = String(data.httpPort);
+          setTimeout(() => { window.location.href = nextURL.toString(); }, 1500);
+        } else {
+          setBackupStatus("Configuration imported.", "ok");
+          setBackupBusy(false);
+        }
+      } catch (error) {
+        setBackupStatus(String(error.message || error), "error");
+        setBackupBusy(false);
+      }
+    });
 
     async function refreshLog() {
       const nearBottom = logView.scrollHeight - logView.scrollTop - logView.clientHeight < 24;

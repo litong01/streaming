@@ -134,6 +134,50 @@ func (c *Controller) SaveConfiguration(edit ConfigEdit) (ConfigView, error) {
 	return next.editorView(), nil
 }
 
+// ExportYAML returns the full AV control YAML document, including secrets.
+func (c *Controller) ExportYAML() ([]byte, error) {
+	c.reload()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == nil {
+		if c.problem != "" {
+			return nil, errors.New(c.problem)
+		}
+		return nil, ErrNotConfigured
+	}
+	return append([]byte(nil), c.source...), nil
+}
+
+// ImportYAML validates and writes a complete AV control YAML document.
+func (c *Controller) ImportYAML(data []byte) error {
+	parsed, err := Parse(data)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	path := c.path
+	c.mu.Unlock()
+	if path == "" {
+		return ErrNotConfigured
+	}
+	nextBytes := append([]byte(nil), data...)
+	if err := writeYAML(path, nextBytes); err != nil {
+		return fmt.Errorf("%w: %v", ErrSaveFailed, err)
+	}
+	c.backUp(nextBytes)
+	info, statErr := os.Stat(path)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.source = nextBytes
+	c.fromSeed = false
+	if statErr == nil {
+		c.mod = info.ModTime()
+	}
+	c.applyLocked(parsed)
+	return nil
+}
+
 func (f *File) editorView() ConfigView {
 	delay := make(map[string]int, len(f.Startup))
 	order := make([]string, 0, len(f.Switches))
