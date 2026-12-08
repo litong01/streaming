@@ -167,14 +167,14 @@ func TestAVConfigurationRoundTrip(t *testing.T) {
 	}
 
 	rec := get(t, s, "/api/avcontrol/config")
-	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "secret-value") || strings.Contains(rec.Body.String(), "kept-key") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "secret-value") || !strings.Contains(rec.Body.String(), "kept-key") {
 		t.Fatalf("get %d %s", rec.Code, rec.Body)
 	}
 
 	body := `{"projectCode":"project-2","accessId":"access-1","accessSecret":"","items":[{"id":"a","label":"Alpha first","deviceId":"dev-a","ip":"192.0.2.10","protocol":"3.4","delaySec":9},{"label":"Gamma","deviceId":"dev-c","localKey":"gamma-key","protocol":"3.5","delaySec":4}]}`
 	rec = httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/avcontrol/config", strings.NewReader(body)))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Alpha first") || strings.Contains(rec.Body.String(), "kept-key") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Alpha first") || !strings.Contains(rec.Body.String(), "kept-key") || !strings.Contains(rec.Body.String(), "gamma-key") {
 		t.Fatalf("save %d %s", rec.Code, rec.Body)
 	}
 

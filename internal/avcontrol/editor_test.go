@@ -20,7 +20,7 @@ func TestEditorViewFollowsStartupOrder(t *testing.T) {
 	if view.Items[0].DelaySec != 2 || view.Items[1].DelaySec != 5 {
 		t.Fatalf("delays %#v", view.Items)
 	}
-	if !view.HasAccessSecret || view.AccessID != "test-id" {
+	if !view.HasAccessSecret || view.AccessID != "test-id" || view.AccessSecret != "test-secret" {
 		t.Fatalf("tuya %#v", view)
 	}
 }
@@ -86,6 +86,13 @@ func TestEditKeepsSecretsScheduleAndMacs(t *testing.T) {
 	}
 	if next.Switches[1].Label != "Video rack" {
 		t.Fatalf("renamed %#v", next.Switches[1])
+	}
+	savedView := next.editorView()
+	if savedView.AccessSecret != "secret-2" || !savedView.HasAccessSecret {
+		t.Fatalf("saved view secret %#v", savedView)
+	}
+	if savedView.Items[0].LocalKey != "key-amp-4" || !savedView.Items[0].HasLocalKey {
+		t.Fatalf("saved view item key %#v", savedView.Items[0])
 	}
 	sawWake := false
 	for i, step := range next.Startup {

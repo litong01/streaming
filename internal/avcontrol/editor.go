@@ -17,13 +17,13 @@ import (
 // ErrSaveFailed marks a configuration that was valid but could not be stored.
 var ErrSaveFailed = errors.New("save av control config")
 
-// ItemView is one controllable item, in power-on order. The local key stays
-// on the device; the page only learns whether one is already saved.
+// ItemView is one controllable item, in power-on order.
 type ItemView struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	DeviceID    string `json:"deviceId"`
 	IP          string `json:"ip"`
+	LocalKey    string `json:"localKey,omitempty"`
 	HasLocalKey bool   `json:"hasLocalKey"`
 	Protocol    string `json:"protocol"`
 	DelaySec    int    `json:"delaySec"`
@@ -36,10 +36,11 @@ type DayView struct {
 	Off string `json:"off"`
 }
 
-// ConfigView is the AV configuration page. Secrets are not included.
+// ConfigView is the AV configuration page.
 type ConfigView struct {
 	ProjectCode     string     `json:"projectCode"`
 	AccessID        string     `json:"accessId"`
+	AccessSecret    string     `json:"accessSecret,omitempty"`
 	HasAccessSecret bool       `json:"hasAccessSecret"`
 	Items           []ItemView `json:"items"`
 	Days            []DayView  `json:"days"`
@@ -210,12 +211,14 @@ func (f *File) editorView() ConfigView {
 		if protocol == "" {
 			protocol = "3.4"
 		}
+		localKey := storedSecret(sw.LocalKey)
 		items = append(items, ItemView{
 			ID:          sw.ID,
 			Label:       sw.Label,
 			DeviceID:    sw.DeviceID,
 			IP:          sw.IP,
-			HasLocalKey: storedSecret(sw.LocalKey) != "",
+			LocalKey:    localKey,
+			HasLocalKey: localKey != "",
 			Protocol:    protocol,
 			DelaySec:    delay[id],
 		})
@@ -229,10 +232,12 @@ func (f *File) editorView() ConfigView {
 	if minutes <= 0 {
 		minutes = 60
 	}
+	accessSecret := storedSecret(f.Developer.AccessSecret)
 	return ConfigView{
 		ProjectCode:     f.Developer.ProjectCode,
 		AccessID:        f.Developer.AccessID,
-		HasAccessSecret: storedSecret(f.Developer.AccessSecret) != "",
+		AccessSecret:    accessSecret,
+		HasAccessSecret: accessSecret != "",
 		Items:           items,
 		Days:            days,
 		EnsureOff:       clockText(optionalClock(f.Schedule.EnsureOffDaily)),

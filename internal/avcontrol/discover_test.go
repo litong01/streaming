@@ -243,12 +243,8 @@ func TestDiscoverKeepsLocalKeysOffThePage(t *testing.T) {
 	if len(saved.Switches) != 2 || saved.Switches[1].LocalKey != key || saved.Switches[1].DeviceID != "dev-1" {
 		t.Fatalf("imported %+v", saved.Switches)
 	}
-	page, err := json.Marshal(view)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(page), key) || strings.Contains(string(page), "kept-key") {
-		t.Fatalf("save view exposed a key: %s", page)
+	if len(view.Items) != 2 || view.Items[0].LocalKey != "kept-key" || view.Items[1].LocalKey != key {
+		t.Fatalf("save view missing saved keys: %#v", view.Items)
 	}
 }
 

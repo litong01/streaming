@@ -423,8 +423,8 @@
       item.ip = draft.ip;
       item.protocol = draft.protocol;
       item.delaySec = draft.delaySec;
+      item.localKey = draft.localKey;
       if (draft.localKey !== "") {
-        item.localKey = draft.localKey;
         item.hasLocalKey = true;
       }
     }
@@ -631,6 +631,7 @@
     function applyView(data) {
       document.getElementById("projectCode").value = data.projectCode || "";
       document.getElementById("accessId").value = data.accessId || "";
+      setValue("accessSecret", data.accessSecret || "");
       savedAccessId = data.accessId || "";
       hasAccessSecret = !!data.hasAccessSecret;
       refreshSecretHint();
@@ -641,7 +642,7 @@
         ip: item.ip || "",
         savedDeviceId: item.deviceId || "",
         savedIP: item.ip || "",
-        localKey: "",
+        localKey: item.localKey || "",
         protocol: item.protocol || "3.4",
         delaySec: Number(item.delaySec) || 0,
         hasLocalKey: !!item.hasLocalKey
@@ -712,7 +713,6 @@
           saveMessage.textContent = data.error || "Save failed";
           return;
         }
-        document.getElementById("accessSecret").value = "";
         applyView(data);
         saveMessage.textContent = "Saved.";
       } catch (error) {
@@ -801,7 +801,7 @@
       copy[selected].ip = draft.ip;
       copy[selected].protocol = draft.protocol;
       copy[selected].delaySec = draft.delaySec;
-      if (draft.localKey !== "") copy[selected].localKey = draft.localKey;
+      copy[selected].localKey = draft.localKey;
       return copy;
     }
 
