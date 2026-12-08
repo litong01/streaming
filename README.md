@@ -282,3 +282,81 @@ SMP_HOST=192.168.1.10 SMP_USER=admin SMP_PASSWORD_FILE=~/.smp-password \
 A status poll is skipped rather than queued while a button press or a
 connection test is in flight, so what the page shows is never a reading from
 the middle of a language switch.
+
+## Getting Tuya switch credentials manually
+
+Configured switches are controlled strictly over the LAN and never contact
+Tuya's cloud during normal operation. **Scan devices** on the AV configuration
+page is the only feature that calls `developer.tuya.com` (Tuya IoT Core), and
+it is only needed when adding a new switch or after a switch is factory-reset
+and re-paired (which generates a new local key).
+
+When the free Tuya IoT Core trial expires, **Scan devices** will stop working,
+but existing switches will keep working locally. If you need to add or replace
+a switch without **Scan devices**, you need four values for each switch:
+**Device ID**, **Local key**, **IP**, and **Protocol**.
+
+### 1. IP address and Protocol
+
+- **IP address:** Look up the switch in your local router's DHCP client list.
+  Assign it a static DHCP reservation so the IP does not change after a router
+  reboot.
+- **Protocol (and Device ID from the LAN):** Tuya switches broadcast their
+  `gwId` (Device ID) and `version` (Protocol, typically `3.3`, `3.4`, or `3.5`)
+  over UDP ports `6666` and `6667`. From a computer on the same LAN, you can
+  read both without any cloud access using [tinytuya](https://github.com/jasonacox/tinytuya):
+
+  ```bash
+  pip install tinytuya
+  python3 -m tinytuya scan
+  ```
+
+### 2. Device ID
+
+If you are not on the LAN or prefer to read it from your phone:
+
+1. Open the **Smart Life** or **Tuya Smart** app.
+2. Tap the switch, then tap the edit (pencil) icon in the top right.
+3. Open **Device Information**.
+4. Copy the **Virtual ID** — this is the **Device ID**.
+
+### 3. Local key
+
+The local key is 16 characters long and is not broadcast on the LAN. When
+replacing a switch, pair the new switch in the **Smart Life** (or **Tuya
+Smart**) app first, then retrieve its `local_key` from the Tuya Cloud API
+Explorer:
+
+1. Sign in to [iot.tuya.com](https://iot.tuya.com).
+2. If your IoT Core trial has expired, go to **Cloud → Cloud Services → IoT
+   Core → View Details** and click **Extend Trial Period** (Tuya typically
+   approves free 6-month extensions).
+3. In the left sidebar, open **Cloud → API Explorer**, and confirm your
+   project and data center are selected at the top.
+4. In the API list on the left, expand **Smart Home Device System** (or
+   **IoT Core**) → **Device Management** → **Query Device Details**
+   (`GET /v1.0/iot-03/devices/{device_id}`).
+5. Paste the switch's **Device ID** (from step 2, or from **Cloud →
+   Development → your project → Devices**) into the `device_id` field and
+   click **Submit Request**.
+6. In the JSON response, copy the value of `result.local_key`.
+
+Other ways to get or preserve the local key:
+
+- **From a rooted Android device or Android emulator:** Sign in to the **Smart
+  Life** or **Tuya Smart** app on a rooted Android device (or an emulator such
+  as Android Studio's AVD). The app caches device metadata, including
+  `localKey` and `devId`, in its preferences XML under
+  `/data/data/com.tuya.smartlife/shared_prefs/` (look for
+  `preferences_global_key_*.xml` and search for `localKey`).
+- **From an existing backup:** A switch's `local_key` only changes when the
+  switch is removed and re-paired in the Smart Life / Tuya Smart app. Keep a
+  backup of `avcontrol.yaml` (or export a backup from the configuration page)
+  so you do not have to retrieve keys again.
+
+### 4. Entering the values
+
+Open the AV configuration page, fill in **Device ID**, **IP**, **Local key**,
+and **Protocol** for the switch, and save. You can also edit `avcontrol.yaml`
+directly and restart the server.
+
