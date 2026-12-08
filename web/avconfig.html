@@ -83,6 +83,13 @@
       border: 1px solid var(--ring);
     }
     .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .secret-field {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .secret-field input { flex: 1; min-width: 0; }
+    .secret-toggle { flex: 0 0 auto; white-space: nowrap; }
     .actions { display: flex; flex-wrap: wrap; gap: 12px; }
     .item-actions {
       display: flex;
@@ -176,7 +183,10 @@
         </label>
         <label>
           Access secret
-          <input id="accessSecret" type="password" autocomplete="off">
+          <div class="secret-field">
+            <input id="accessSecret" type="password" autocomplete="off" spellcheck="false">
+            <button id="toggleAccessSecret" class="secondary secret-toggle" type="button" aria-controls="accessSecret" aria-pressed="false" aria-label="Show access secret">Show</button>
+          </div>
           <span id="secretHint" class="field-hint" hidden>Saved on this device. Leave blank to keep it.</span>
         </label>
         <p id="scanStatus" class="field-hint">Scan devices looks up the Tuya project and this server's LAN, then asks which devices to use.</p>
@@ -264,7 +274,10 @@
           </div>
           <label>
             Local key
-            <input id="localKey" type="password" autocomplete="off">
+            <div class="secret-field">
+              <input id="localKey" type="password" autocomplete="off" spellcheck="false">
+              <button id="toggleLocalKey" class="secondary secret-toggle" type="button" aria-controls="localKey" aria-pressed="false" aria-label="Show local key">Show</button>
+            </div>
             <span id="keyHint" class="field-hint" hidden>Saved on this device. Leave blank to keep it.</span>
           </label>
           <div class="pair">
@@ -791,6 +804,21 @@
       if (draft.localKey !== "") copy[selected].localKey = draft.localKey;
       return copy;
     }
+
+    function bindSecretToggle(buttonId, inputId, label) {
+      const button = document.getElementById(buttonId);
+      const input = document.getElementById(inputId);
+      button.addEventListener("click", () => {
+        const visible = input.type === "password";
+        input.type = visible ? "text" : "password";
+        button.textContent = visible ? "Hide" : "Show";
+        button.setAttribute("aria-pressed", visible ? "true" : "false");
+        button.setAttribute("aria-label", (visible ? "Hide " : "Show ") + label);
+      });
+    }
+
+    bindSecretToggle("toggleAccessSecret", "accessSecret", "access secret");
+    bindSecretToggle("toggleLocalKey", "localKey", "local key");
 
     ["deviceId", "ip", "localKey"].forEach((id) => {
       document.getElementById(id).addEventListener("input", refreshKeyHint);
